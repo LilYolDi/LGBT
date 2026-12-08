@@ -33,11 +33,17 @@ const orientations = [
   "Другое"
 ];
 
-const menu = Markup.keyboard([
-  ["🔎 Смотреть анкеты"],
-  ["👤 Моя анкета", "❤️ Мои симпатии"],
-  ["⚙️ Настройки"]
-]).resize();
+// Динамическое меню в зависимости от наличия анкеты
+const getMenu = hasProfile => {
+  return Markup.keyboard([
+    ["🔎 Смотреть анкеты"],
+    [
+      hasProfile ? "👤 Моя анкета" : "➕ Создать анкету",
+      "❤️ Мои симпатии"
+    ],
+    ["⚙️ Настройки"]
+  ]).resize();
+};
 
 const getProfile = async id => {
   const { data, error } = await db
@@ -49,6 +55,12 @@ const getProfile = async id => {
   if (error) throw error;
   return data;
 };
+
+// Начало создания анкеты
+function startRegistration(ctx) {
+  ctx.session = { step: "username" };
+  return ctx.reply("Введи свой Telegram username без @:");
+}
 
 async function sendProfile(ctx, p) {
   const caption =
@@ -73,7 +85,10 @@ async function nextProfile(ctx) {
   const me = await getProfile(ctx.from.id);
 
   if (!me) {
-    return ctx.reply("Сначала создай свою анкету: 👤 Моя анкета", menu);
+    return ctx.reply(
+      "Сначала создай свою анкету:",
+      getMenu(false)
+    );
   }
 
   const [{ data: profiles }, { data: likes }, { data: passes }] =
@@ -110,20 +125,37 @@ async function nextProfile(ctx) {
   return sendProfile(ctx, candidate);
 }
 
+// Запуск бота
 bot.start(async ctx => {
-  ctx.reply(
-    "🏳️‍🌈 Добро пожаловать в LGBT UA!\n\n" +
-    "Знакомства, общение и новые отношения.\n\n" +
-    "Регистрация доступна только с 18 лет.",
-    menu
-  );
-});
-
-bot.hears("👤 Моя анкета", async ctx => {
   try {
     const p = await getProfile(ctx.from.id);
 
-    if (p) {
+    return ctx.reply(
+      "🏳️‍🌈 Добро пожаловать в LGBT UA!\n\n" +
+      "Знакомства, общение и новые отношения.\n\n" +
+      "Регистрация доступна только с 18 лет.",
+      getMenu(!!p)
+    );
+  } catch (e) {
+    console.error(e);
+    return ctx.reply(
+      "Ошибка базы данных.",
+      getMenu(false)
+    );
+  }
+});
+
+// Создать анкету / Моя анкета
+bot.hears(
+  ["➕ Создать анкету", "👤 Моя анкета"],
+  async ctx => {
+    try {
+      const p = await getProfile(ctx.from.id);
+
+      if (!p) {
+        return startRegistration(ctx);
+      }
+
       return ctx.reply(
         `👤 ${p.name}, ${p.age}\n` +
         `📍 ${p.city}\n` +
@@ -135,30 +167,29 @@ bot.hears("👤 Моя анкета", async ctx => {
           [Markup.button.callback("🗑 Удалить мою анкету", "delete_profile")]
         ])
       );
+    } catch (e) {
+      console.error(e);
+      return ctx.reply("Ошибка базы данных.");
     }
-
-    ctx.session = { step: "username" };
-    ctx.reply("Введи свой Telegram username с @:");
-  } catch (e) {
-    console.error(e);
-    ctx.reply("Ошибка базы данных.");
   }
-});
+);
 
 bot.action("register", async ctx => {
   await ctx.answerCbQuery();
-  ctx.session = { step: "username" };
-  ctx.reply("Введи свой Telegram username без @:");
+  return startRegistration(ctx);
 });
 
-// Удаление анкеты: запрос подтверждения
+// Запрос подтверждения удаления
 bot.action("delete_profile", async ctx => {
   await ctx.answerCbQuery();
 
   const p = await getProfile(ctx.from.id);
 
   if (!p) {
-    return ctx.reply("У тебя нет опубликованной анкеты.");
+    return ctx.reply(
+      "У тебя нет опубликованной анкеты.",
+      getMenu(false)
+    );
   }
 
   return ctx.reply(
@@ -184,7 +215,6 @@ bot.action("confirm_delete_profile", async ctx => {
   const id = ctx.from.id;
 
   try {
-    // Удаляем совпадения пользователя
     const { error: matchesError } = await db
       .from("matches")
       .delete()
@@ -192,7 +222,6 @@ bot.action("confirm_delete_profile", async ctx => {
 
     if (matchesError) throw matchesError;
 
-    // Удаляем лайки пользователя и лайки на него
     const { error: likesError } = await db
       .from("likes")
       .delete()
@@ -200,7 +229,6 @@ bot.action("confirm_delete_profile", async ctx => {
 
     if (likesError) throw likesError;
 
-    // Удаляем пропуски пользователя и пропуски на него
     const { error: passesError } = await db
       .from("passes")
       .delete()
@@ -208,7 +236,6 @@ bot.action("confirm_delete_profile", async ctx => {
 
     if (passesError) throw passesError;
 
-    // Удаляем саму анкету
     const { error: profileError } = await db
       .from("profiles")
       .delete()
@@ -222,7 +249,7 @@ bot.action("confirm_delete_profile", async ctx => {
       "✅ Твоя анкета успешно удалена!\n\n" +
       "Все связанные лайки, пропуски и совпадения также удалены.\n\n" +
       "Если захочешь вернуться, сможешь создать новую анкету.",
-      menu
+      getMenu(false)
     );
   } catch (e) {
     console.error("Profile deletion error:", e);
@@ -238,13 +265,14 @@ bot.action("cancel_delete_profile", async ctx => {
 
   return ctx.reply(
     "Удаление отменено. Твоя анкета остаётся опубликованной.",
-    menu
+    getMenu(true)
   );
 });
 
+// Просмотр анкет
 bot.hears("🔎 Смотреть анкеты", nextProfile);
 
-
+// Мои симпатии
 bot.hears("❤️ Мои симпатии", async ctx => {
   try {
     const { data: likes, error } = await db
@@ -281,6 +309,7 @@ bot.hears("❤️ Мои симпатии", async ctx => {
   }
 });
 
+// Настройки
 bot.hears("⚙️ Настройки", ctx => {
   ctx.reply(
     "⚙️ Настройки LGBT UA",
@@ -290,6 +319,7 @@ bot.hears("⚙️ Настройки", ctx => {
   );
 });
 
+// Выбор ориентации
 bot.action(/^orientation:(.+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -309,6 +339,7 @@ bot.action(/^orientation:(.+)$/, async ctx => {
   );
 });
 
+// Кого ищет пользователь
 bot.action(/^looking:(.+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -320,6 +351,7 @@ bot.action(/^looking:(.+)$/, async ctx => {
   ctx.reply("Расскажи немного о себе:");
 });
 
+// Лайки
 bot.action(/^like:(\d+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -383,6 +415,7 @@ bot.action(/^like:(\d+)$/, async ctx => {
   }
 });
 
+// Пропуск анкеты
 bot.action(/^pass:(\d+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -401,6 +434,7 @@ bot.action(/^pass:(\d+)$/, async ctx => {
   }
 });
 
+// Обработка текста при регистрации
 bot.on("text", async ctx => {
   const step = ctx.session?.step;
   if (!step) return;
@@ -466,6 +500,7 @@ bot.on("text", async ctx => {
   }
 });
 
+// Сохранение фотографии и публикация анкеты
 bot.on("photo", async ctx => {
   if (ctx.session?.step !== "photo") return;
 
@@ -489,7 +524,10 @@ bot.on("photo", async ctx => {
 
     ctx.session = {};
 
-    ctx.reply("🎉 Анкета опубликована!", menu);
+    return ctx.reply(
+      "🎉 Анкета опубликована!",
+      getMenu(true)
+    );
   } catch (e) {
     console.error(e);
     ctx.reply("Не удалось сохранить анкету.");
