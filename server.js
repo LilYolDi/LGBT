@@ -33,7 +33,6 @@ const orientations = [
   "Другое"
 ];
 
-// Динамическое меню в зависимости от наличия анкеты
 const getMenu = hasProfile => {
   return Markup.keyboard([
     ["🔎 Смотреть анкеты"],
@@ -56,7 +55,6 @@ const getProfile = async id => {
   return data;
 };
 
-// Начало создания анкеты
 function startRegistration(ctx) {
   ctx.session = { step: "username" };
   return ctx.reply("Введи свой Telegram username без @:");
@@ -125,7 +123,7 @@ async function nextProfile(ctx) {
   return sendProfile(ctx, candidate);
 }
 
-// Запуск бота
+// START
 bot.start(async ctx => {
   try {
     const p = await getProfile(ctx.from.id);
@@ -138,23 +136,18 @@ bot.start(async ctx => {
     );
   } catch (e) {
     console.error(e);
-    return ctx.reply(
-      "Ошибка базы данных.",
-      getMenu(false)
-    );
+    return ctx.reply("Ошибка базы данных.", getMenu(false));
   }
 });
 
-// Создать анкету / Моя анкета
+// МОЯ АНКЕТА
 bot.hears(
   ["➕ Создать анкету", "👤 Моя анкета"],
   async ctx => {
     try {
       const p = await getProfile(ctx.from.id);
 
-      if (!p) {
-        return startRegistration(ctx);
-      }
+      if (!p) return startRegistration(ctx);
 
       return ctx.reply(
         `👤 ${p.name}, ${p.age}\n` +
@@ -179,17 +172,14 @@ bot.action("register", async ctx => {
   return startRegistration(ctx);
 });
 
-// Запрос подтверждения удаления
+// УДАЛЕНИЕ АНКЕТЫ
 bot.action("delete_profile", async ctx => {
   await ctx.answerCbQuery();
 
   const p = await getProfile(ctx.from.id);
 
   if (!p) {
-    return ctx.reply(
-      "У тебя нет опубликованной анкеты.",
-      getMenu(false)
-    );
+    return ctx.reply("У тебя нет опубликованной анкеты.", getMenu(false));
   }
 
   return ctx.reply(
@@ -208,7 +198,6 @@ bot.action("delete_profile", async ctx => {
   );
 });
 
-// Подтверждение удаления
 bot.action("confirm_delete_profile", async ctx => {
   await ctx.answerCbQuery();
 
@@ -253,13 +242,10 @@ bot.action("confirm_delete_profile", async ctx => {
     );
   } catch (e) {
     console.error("Profile deletion error:", e);
-    return ctx.reply(
-      "❌ Не удалось полностью удалить анкету. Попробуй позже."
-    );
+    return ctx.reply("❌ Не удалось полностью удалить анкету. Попробуй позже.");
   }
 });
 
-// Отмена удаления
 bot.action("cancel_delete_profile", async ctx => {
   await ctx.answerCbQuery("Удаление отменено");
 
@@ -269,28 +255,28 @@ bot.action("cancel_delete_profile", async ctx => {
   );
 });
 
-// Просмотр анкет
+// ПРОСМОТР АНКЕТ
 bot.hears("🔎 Смотреть анкеты", nextProfile);
 
-// Мои симпатии
+// МОИ СИМПАТИИ
 bot.hears("❤️ Мои симпатии", async ctx => {
   try {
     const { data: likes, error } = await db
       .from("likes")
       .select("from_id")
-      .eq("to_id", ctx.from.id);
+      .eq("to_id", ctx.from.id)
+      .eq("approved", false);
 
     if (error) throw error;
 
     if (!likes || likes.length === 0) {
-      return ctx.reply("Пока никто не поставил тебе лайк ❤️");
+      return ctx.reply("Пока никто не поставил тебе новых лайков ❤️");
     }
 
-    await ctx.reply(`❤️ Тебе поставили лайк: ${likes.length}`);
+    await ctx.reply(`❤️ Тебя лайкнули: ${likes.length}`);
 
     for (const like of likes) {
       const p = await getProfile(like.from_id);
-
       if (!p) continue;
 
       await ctx.replyWithPhoto(p.photo_file_id, {
@@ -300,16 +286,154 @@ bot.hears("❤️ Мои симпатии", async ctx => {
           `📍 ${p.city}\n` +
           `🏳️‍🌈 ${p.orientation}\n` +
           `💞 Ищет: ${p.looking_for}\n\n` +
-          `${p.bio || "Без описания"}`
+          `${p.bio || "Без описания"}`,
+        ...Markup.inlineKeyboard([
+          [
+            Markup.button.callback("❤️ Одобрить", `approve:${p.id}`),
+            Markup.button.callback("❌ Отклонить", `reject:${p.id}`)
+          ]
+        ])
       });
     }
   } catch (e) {
     console.error(e);
-    ctx.reply("Не удалось загрузить лайки.");
+    return ctx.reply("Не удалось загрузить лайки.");
   }
 });
 
-// Настройки
+// ОДОБРЕНИЕ ЛАЙКА
+bot.action(/^approve:(\d+)$/, async ctx => {
+  const target = Number(ctx.match[1]);
+  const me = ctx.from.id;
+
+  try {
+    if (target === me) {
+      return ctx.answerCbQuery("Нельзя одобрить собственную анкету.");
+    }
+
+    const { data: incoming, error } = await db
+      .from("likes")
+      .select("*")
+      .eq("from_id", target)
+      .eq("to_id", me)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!incoming) {
+      return ctx.answerCbQuery("Этот лайк уже обработан.");
+    }
+
+    if (incoming.approved) {
+      return ctx.answerCbQuery("Эта симпатия уже одобрена.");
+    }
+
+    const { error: updateError } = await db
+      .from("likes")
+      .update({ approved: true })
+      .eq("from_id", target)
+      .eq("to_id", me)
+      .eq("approved", false);
+
+    if (updateError) throw updateError;
+
+    await ctx.answerCbQuery("❤️ Симпатия одобрена!");
+
+    await ctx.editMessageReplyMarkup({
+      inline_keyboard: []
+    });
+
+    const { data: reverse, error: reverseError } = await db
+      .from("likes")
+      .select("*")
+      .eq("from_id", me)
+      .eq("to_id", target)
+      .eq("approved", true)
+      .maybeSingle();
+
+    if (reverseError) throw reverseError;
+
+    if (reverse) {
+      const user1 = Math.min(me, target);
+      const user2 = Math.max(me, target);
+
+      const { error: matchError } = await db
+        .from("matches")
+        .upsert({ user1, user2 });
+
+      if (matchError) throw matchError;
+
+      const p1 = await getProfile(me);
+      const p2 = await getProfile(target);
+
+      const link1 = p1?.username
+        ? `https://t.me/${p1.username}`
+        : "Username не указан";
+
+      const link2 = p2?.username
+        ? `https://t.me/${p2.username}`
+        : "Username не указан";
+
+      await ctx.reply(
+        `💖 ВЗАИМНАЯ СИМПАТИЯ!\n\n` +
+        `Вы понравились друг другу!\n\n` +
+        `👤 ${p2.name}\n` +
+        `Telegram: ${link2}`
+      );
+
+      await bot.telegram.sendMessage(
+        target,
+        `💖 ВЗАИМНАЯ СИМПАТИЯ!\n\n` +
+        `Вы понравились друг другу!\n\n` +
+        `👤 ${p1.name}\n` +
+        `Telegram: ${link1}`
+      );
+    } else {
+      await ctx.reply(
+        "❤️ Ты одобрил симпатию!\n\n" +
+        "Если этот человек тоже одобрит твою анкету, вы получите взаимную симпатию."
+      );
+    }
+  } catch (e) {
+    console.error("Approve error:", e);
+    return ctx.reply("Не удалось одобрить симпатию.");
+  }
+});
+
+// ОТКЛОНЕНИЕ ЛАЙКА
+bot.action(/^reject:(\d+)$/, async ctx => {
+  const target = Number(ctx.match[1]);
+  const me = ctx.from.id;
+
+  try {
+    const { data, error } = await db
+      .from("likes")
+      .delete()
+      .eq("from_id", target)
+      .eq("to_id", me)
+      .eq("approved", false)
+      .select("from_id");
+
+    if (error) throw error;
+
+    if (!data || data.length === 0) {
+      return ctx.answerCbQuery("Этот лайк уже обработан.");
+    }
+
+    await ctx.answerCbQuery("Симпатия отклонена.");
+
+    await ctx.editMessageReplyMarkup({
+      inline_keyboard: []
+    });
+
+    return ctx.reply("❌ Симпатия отклонена.");
+  } catch (e) {
+    console.error("Reject error:", e);
+    return ctx.reply("Не удалось отклонить симпатию.");
+  }
+});
+
+// НАСТРОЙКИ
 bot.hears("⚙️ Настройки", ctx => {
   ctx.reply(
     "⚙️ Настройки LGBT UA",
@@ -319,7 +443,7 @@ bot.hears("⚙️ Настройки", ctx => {
   );
 });
 
-// Выбор ориентации
+// ВЫБОР ОРИЕНТАЦИИ
 bot.action(/^orientation:(.+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -328,7 +452,7 @@ bot.action(/^orientation:(.+)$/, async ctx => {
   ctx.session.orientation = ctx.match[1];
   ctx.session.step = "looking_for";
 
-  ctx.reply(
+  return ctx.reply(
     "Кого ты ищешь?",
     Markup.inlineKeyboard([
       ...orientations.map(x => [
@@ -339,7 +463,7 @@ bot.action(/^orientation:(.+)$/, async ctx => {
   );
 });
 
-// Кого ищет пользователь
+// КОГО ИЩЕТ ПОЛЬЗОВАТЕЛЬ
 bot.action(/^looking:(.+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -348,10 +472,10 @@ bot.action(/^looking:(.+)$/, async ctx => {
   ctx.session.looking_for = ctx.match[1];
   ctx.session.step = "bio";
 
-  ctx.reply("Расскажи немного о себе:");
+  return ctx.reply("Расскажи немного о себе:");
 });
 
-// Лайки
+// ОТПРАВКА ЛАЙКА
 bot.action(/^like:(\d+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -363,59 +487,22 @@ bot.action(/^like:(\d+)$/, async ctx => {
 
     const { error } = await db.from("likes").upsert({
       from_id: from,
-      to_id: target
+      to_id: target,
+      approved: false
     });
 
     if (error) throw error;
 
-    const { data: reverse, error: reverseError } = await db
-      .from("likes")
-      .select("*")
-      .eq("from_id", target)
-      .eq("to_id", from)
-      .maybeSingle();
-
-    if (reverseError) throw reverseError;
-
-    if (reverse) {
-      const user1 = Math.min(from, target);
-      const user2 = Math.max(from, target);
-
-      const { error: matchError } = await db
-        .from("matches")
-        .upsert({ user1, user2 });
-
-      if (matchError) throw matchError;
-
-      const p1 = await getProfile(from);
-      const p2 = await getProfile(target);
-
-      if (p1 && p2) {
-        await ctx.reply(
-          `💖 У вас взаимная симпатия!\n\n` +
-          `Telegram: @${p2.username}\n` +
-          `https://t.me/${p2.username}`
-        );
-
-        await bot.telegram.sendMessage(
-          target,
-          `💖 У вас взаимная симпатия!\n\n` +
-          `Telegram: @${p1.username}\n` +
-          `https://t.me/${p1.username}`
-        );
-      }
-    } else {
-      await ctx.reply("❤️ Лайк отправлен!");
-    }
+    await ctx.reply("❤️ Лайк отправлен!");
 
     await nextProfile(ctx);
   } catch (e) {
     console.error(e);
-    ctx.reply("Не удалось обработать лайк.");
+    return ctx.reply("Не удалось обработать лайк.");
   }
 });
 
-// Пропуск анкеты
+// ПРОПУСК АНКЕТЫ
 bot.action(/^pass:(\d+)$/, async ctx => {
   await ctx.answerCbQuery();
 
@@ -430,11 +517,11 @@ bot.action(/^pass:(\d+)$/, async ctx => {
     await nextProfile(ctx);
   } catch (e) {
     console.error(e);
-    ctx.reply("Не удалось пропустить анкету.");
+    return ctx.reply("Не удалось пропустить анкету.");
   }
 });
 
-// Обработка текста при регистрации
+// ТЕКСТОВАЯ РЕГИСТРАЦИЯ
 bot.on("text", async ctx => {
   const step = ctx.session?.step;
   if (!step) return;
@@ -500,7 +587,7 @@ bot.on("text", async ctx => {
   }
 });
 
-// Сохранение фотографии и публикация анкеты
+// СОХРАНЕНИЕ ФОТОГРАФИИ
 bot.on("photo", async ctx => {
   if (ctx.session?.step !== "photo") return;
 
@@ -530,10 +617,11 @@ bot.on("photo", async ctx => {
     );
   } catch (e) {
     console.error(e);
-    ctx.reply("Не удалось сохранить анкету.");
+    return ctx.reply("Не удалось сохранить анкету.");
   }
 });
 
+// ОШИБКИ
 bot.catch(err => console.error("Bot error:", err));
 
 app.get("/", (req, res) => {
