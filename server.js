@@ -7,7 +7,6 @@ const { Telegraf, session, Markup } = require("telegraf");
 const { createClient } = require("@supabase/supabase-js");
 
 const app = express();
-
 const bot = new Telegraf(process.env.BOT_TOKEN);
 
 const db = createClient(
@@ -130,9 +129,10 @@ bot.hears("👤 Моя анкета", async ctx => {
         `📍 ${p.city}\n` +
         `🏳️‍🌈 ${p.orientation}\n` +
         `💞 Ищет: ${p.looking_for}\n` +
-        `📝 ${p.bio}`,
+        `📝 ${p.bio || "Без описания"}`,
         Markup.inlineKeyboard([
-          [Markup.button.callback("✏️ Изменить анкету", "register")]
+          [Markup.button.callback("✏️ Изменить анкету", "register")],
+          [Markup.button.callback("🗑 Удалить мою анкету", "delete_profile")]
         ])
       );
     }
@@ -149,6 +149,97 @@ bot.action("register", async ctx => {
   await ctx.answerCbQuery();
   ctx.session = { step: "username" };
   ctx.reply("Введи свой Telegram username без @:");
+});
+
+// Удаление анкеты: запрос подтверждения
+bot.action("delete_profile", async ctx => {
+  await ctx.answerCbQuery();
+
+  const p = await getProfile(ctx.from.id);
+
+  if (!p) {
+    return ctx.reply("У тебя нет опубликованной анкеты.");
+  }
+
+  return ctx.reply(
+    "⚠️ Ты действительно хочешь удалить свою анкету?\n\n" +
+    "Будут удалены:\n" +
+    "• Твоя анкета\n" +
+    "• Твои лайки и пропуски\n" +
+    "• Совпадения с другими пользователями\n\n" +
+    "Это действие нельзя отменить.",
+    Markup.inlineKeyboard([
+      [
+        Markup.button.callback("🗑 Да, удалить", "confirm_delete_profile"),
+        Markup.button.callback("❌ Отмена", "cancel_delete_profile")
+      ]
+    ])
+  );
+});
+
+// Подтверждение удаления
+bot.action("confirm_delete_profile", async ctx => {
+  await ctx.answerCbQuery();
+
+  const id = ctx.from.id;
+
+  try {
+    // Удаляем совпадения пользователя
+    const { error: matchesError } = await db
+      .from("matches")
+      .delete()
+      .or(`user1.eq.${id},user2.eq.${id}`);
+
+    if (matchesError) throw matchesError;
+
+    // Удаляем лайки пользователя и лайки на него
+    const { error: likesError } = await db
+      .from("likes")
+      .delete()
+      .or(`from_id.eq.${id},to_id.eq.${id}`);
+
+    if (likesError) throw likesError;
+
+    // Удаляем пропуски пользователя и пропуски на него
+    const { error: passesError } = await db
+      .from("passes")
+      .delete()
+      .or(`from_id.eq.${id},to_id.eq.${id}`);
+
+    if (passesError) throw passesError;
+
+    // Удаляем саму анкету
+    const { error: profileError } = await db
+      .from("profiles")
+      .delete()
+      .eq("id", id);
+
+    if (profileError) throw profileError;
+
+    ctx.session = {};
+
+    return ctx.reply(
+      "✅ Твоя анкета успешно удалена!\n\n" +
+      "Все связанные лайки, пропуски и совпадения также удалены.\n\n" +
+      "Если захочешь вернуться, сможешь создать новую анкету.",
+      menu
+    );
+  } catch (e) {
+    console.error("Profile deletion error:", e);
+    return ctx.reply(
+      "❌ Не удалось полностью удалить анкету. Попробуй позже."
+    );
+  }
+});
+
+// Отмена удаления
+bot.action("cancel_delete_profile", async ctx => {
+  await ctx.answerCbQuery("Удаление отменено");
+
+  return ctx.reply(
+    "Удаление отменено. Твоя анкета остаётся опубликованной.",
+    menu
+  );
 });
 
 bot.hears("🔎 Смотреть анкеты", nextProfile);
@@ -188,7 +279,12 @@ bot.hears("❤️ Мои симпатии", async ctx => {
 });
 
 bot.hears("⚙️ Настройки", ctx => {
-  ctx.reply("Настройки появятся в следующем обновлении.");
+  ctx.reply(
+    "⚙️ Настройки LGBT UA",
+    Markup.inlineKeyboard([
+      [Markup.button.callback("🗑 Удалить мою анкету", "delete_profile")]
+    ])
+  );
 });
 
 bot.action(/^orientation:(.+)$/, async ctx => {
