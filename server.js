@@ -399,7 +399,6 @@ bot.hears("❤️ Мои симпатии", async ctx => {
       const p = await getProfile(like.from_id);
       if (!p) continue;
 
-      // Обновляем username человека, который поставил лайк
       await refreshTelegramUsername(like.from_id, p);
 
       await ctx.replyWithPhoto(p.photo_file_id, {
@@ -486,10 +485,9 @@ bot.action(/^approve:(\d+)$/, async ctx => {
       throw new Error("Не найдена анкета пользователя, который поставил лайк.");
     }
 
-    // Пытаемся получить его настоящий Telegram username
     await refreshTelegramUsername(target, p2);
 
-    // Проверяем, одобрил ли он нашу анкету
+    // Проверяем обратное одобрение
     const { data: reverse, error: reverseError } = await db
       .from("likes")
       .select("*")
@@ -517,7 +515,6 @@ bot.action(/^approve:(\d+)$/, async ctx => {
         throw new Error("Не найдена твоя анкета.");
       }
 
-      // Обновляем username текущего пользователя
       if (ctx.from.username) {
         p1.username = normalizeUsername(ctx.from.username);
 
@@ -540,17 +537,21 @@ bot.action(/^approve:(\d+)$/, async ctx => {
       );
 
       // Уведомление второму пользователю
-      await bot.telegram.sendMessage(
-        target,
-        `💖 <b>ВЗАИМНАЯ СИМПАТИЯ!</b>\n\n` +
-        `Вы понравились друг другу!\n\n` +
-        `👤 ${escapeHTML(p1.name)}\n` +
-        `📱 ${contact1}`,
-        { parse_mode: "HTML" }
-      );
+      try {
+        await bot.telegram.sendMessage(
+          target,
+          `💖 <b>ВЗАИМНАЯ СИМПАТИЯ!</b>\n\n` +
+          `С вами не против познакомиться! Вы понравились друг другу.\n\n` +
+          `👤 ${escapeHTML(p1.name)}\n` +
+          `📱 ${contact1}`,
+          { parse_mode: "HTML" }
+        );
+      } catch (notifyError) {
+        console.error("Mutual match notification error:", notifyError);
+      }
 
     } else {
-      // Даже без взаимного лайка показываем контакт одобренного человека
+      // Уведомление тому, кто одобрил
       const contact = getTelegramContact(p2, target);
 
       await ctx.reply(
@@ -559,6 +560,32 @@ bot.action(/^approve:(\d+)$/, async ctx => {
         `📱 ${contact}`,
         { parse_mode: "HTML" }
       );
+
+      // Уведомление человеку, чей лайк одобрили
+      try {
+        const p1 = await getProfile(me);
+
+        if (!p1) {
+          throw new Error("Не найдена анкета одобрившего пользователя.");
+        }
+
+        if (ctx.from.username) {
+          p1.username = normalizeUsername(ctx.from.username);
+        }
+
+        const myContact = getTelegramContact(p1, me);
+
+        await bot.telegram.sendMessage(
+          target,
+          `💖 <b>С вами не против познакомиться!</b>\n\n` +
+          `Человек одобрил вашу симпатию.\n\n` +
+          `👤 ${escapeHTML(p1.name)}\n` +
+          `📱 ${myContact}`,
+          { parse_mode: "HTML" }
+        );
+      } catch (notifyError) {
+        console.error("Approval notification error:", notifyError);
+      }
     }
 
   } catch (e) {
@@ -659,13 +686,38 @@ bot.action(/^like:(\d+)$/, async ctx => {
 
     if (target === from) return;
 
-    const { error } = await db.from("likes").upsert({
-      from_id: from,
-      to_id: target,
-      approved: false
-    });
+    // Проверяем, был ли лайк отправлен раньше
+    const { data: existingLike, error: existingError } = await db
+      .from("likes")
+      .select("from_id")
+      .eq("from_id", from)
+      .eq("to_id", target)
+      .maybeSingle();
 
-    if (error) throw error;
+    if (existingError) throw existingError;
+
+    if (!existingLike) {
+      const { error } = await db.from("likes").upsert({
+        from_id: from,
+        to_id: target,
+        approved: false
+      });
+
+      if (error) throw error;
+
+      // Уведомляем владельца анкеты о новом лайке
+      try {
+        await bot.telegram.sendMessage(
+          target,
+          "❤️ <b>Ты кому-то понравился!</b>\n\n" +
+          "Один человек поставил лайк твоей анкете.\n\n" +
+          "Открой раздел «❤️ Мои симпатии», чтобы посмотреть анкету.",
+          { parse_mode: "HTML" }
+        );
+      } catch (notifyError) {
+        console.error("Like notification error:", notifyError);
+      }
+    }
 
     await ctx.reply("❤️ Лайк отправлен!");
 
