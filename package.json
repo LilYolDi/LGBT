@@ -1,0 +1,15 @@
+
+{
+  "name": "lgbt-ua",
+  "version": "1.0.0",
+  "description": "LGBT UA Telegram Dating Bot",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.57.0",
+    "dotenv": "^16.4.7",
+    "telegraf": "^4.16.3"
+  }
+}
