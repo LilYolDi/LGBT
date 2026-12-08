@@ -57,7 +57,7 @@ const getTelegramContact = (profile, id) => {
   if (username) {
     return (
       `@${escapeHTML(username)}\n` +
-      `<a href="https://t.me/${encodeURIComponent(username)}">Открыть Telegram</a>`
+      `<a href="https://t.me/${encodeURIComponent(username)}">Написать в Telegram</a>`
     );
   }
 
@@ -66,6 +66,38 @@ const getTelegramContact = (profile, id) => {
     `Username не указан`
   );
 };
+
+// Получение актуального username из Telegram
+async function refreshTelegramUsername(userId, profile) {
+  try {
+    const chat = await bot.telegram.getChat(userId);
+    const username = normalizeUsername(chat.username);
+
+    if (username) {
+      const { error } = await db
+        .from("profiles")
+        .update({ username })
+        .eq("id", userId);
+
+      if (error) {
+        console.error("Username save error:", error);
+      }
+
+      if (profile) {
+        profile.username = username;
+      }
+
+      return username;
+    }
+  } catch (e) {
+    console.log(
+      `Не удалось получить username пользователя ${userId}:`,
+      e.message
+    );
+  }
+
+  return normalizeUsername(profile?.username);
+}
 
 // Динамическое меню
 const getMenu = hasProfile => {
@@ -367,6 +399,9 @@ bot.hears("❤️ Мои симпатии", async ctx => {
       const p = await getProfile(like.from_id);
       if (!p) continue;
 
+      // Обновляем username человека, который поставил лайк
+      await refreshTelegramUsername(like.from_id, p);
+
       await ctx.replyWithPhoto(p.photo_file_id, {
         caption:
           `❤️ Этот человек поставил тебе лайк!\n\n` +
@@ -444,7 +479,17 @@ bot.action(/^approve:(\d+)$/, async ctx => {
       inline_keyboard: []
     });
 
-    // Проверка обратного одобрения
+    // Получаем анкету человека, который поставил лайк
+    const p2 = await getProfile(target);
+
+    if (!p2) {
+      throw new Error("Не найдена анкета пользователя, который поставил лайк.");
+    }
+
+    // Пытаемся получить его настоящий Telegram username
+    await refreshTelegramUsername(target, p2);
+
+    // Проверяем, одобрил ли он нашу анкету
     const { data: reverse, error: reverseError } = await db
       .from("likes")
       .select("*")
@@ -455,6 +500,7 @@ bot.action(/^approve:(\d+)$/, async ctx => {
 
     if (reverseError) throw reverseError;
 
+    // Если симпатия взаимная
     if (reverse) {
       const user1 = Math.min(me, target);
       const user2 = Math.max(me, target);
@@ -466,15 +512,19 @@ bot.action(/^approve:(\d+)$/, async ctx => {
       if (matchError) throw matchError;
 
       const p1 = await getProfile(me);
-      const p2 = await getProfile(target);
 
-      if (!p1 || !p2) {
-        throw new Error("Не найдена анкета пользователя.");
+      if (!p1) {
+        throw new Error("Не найдена твоя анкета.");
       }
 
-      // Актуальный username текущего пользователя
+      // Обновляем username текущего пользователя
       if (ctx.from.username) {
         p1.username = normalizeUsername(ctx.from.username);
+
+        await db
+          .from("profiles")
+          .update({ username: p1.username })
+          .eq("id", me);
       }
 
       const contact1 = getTelegramContact(p1, me);
@@ -500,9 +550,14 @@ bot.action(/^approve:(\d+)$/, async ctx => {
       );
 
     } else {
+      // Даже без взаимного лайка показываем контакт одобренного человека
+      const contact = getTelegramContact(p2, target);
+
       await ctx.reply(
-        "❤️ Ты одобрил симпатию!\n\n" +
-        "Если этот человек тоже одобрит твою анкету, вы получите взаимную симпатию."
+        `❤️ Ты одобрил симпатию!\n\n` +
+        `👤 ${escapeHTML(p2.name)}\n` +
+        `📱 ${contact}`,
+        { parse_mode: "HTML" }
       );
     }
 
@@ -732,7 +787,6 @@ bot.on("photo", async ctx => {
     const s = ctx.session;
     const photo = ctx.message.photo.at(-1).file_id;
 
-    // Всегда предпочитаем настоящий username Telegram
     const username =
       normalizeUsername(ctx.from.username) ||
       normalizeUsername(s.username);
