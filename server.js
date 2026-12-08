@@ -244,37 +244,40 @@ bot.action("cancel_delete_profile", async ctx => {
 
 bot.hears("🔎 Смотреть анкеты", nextProfile);
 
+
 bot.hears("❤️ Мои симпатии", async ctx => {
   try {
-    const { data, error } = await db
-      .from("matches")
-      .select("user1,user2")
-      .or(`user1.eq.${ctx.from.id},user2.eq.${ctx.from.id}`);
+    const { data: likes, error } = await db
+      .from("likes")
+      .select("from_id")
+      .eq("to_id", ctx.from.id);
 
     if (error) throw error;
 
-    if (!data || !data.length) {
-      return ctx.reply("Пока нет взаимных симпатий ❤️");
+    if (!likes || likes.length === 0) {
+      return ctx.reply("Пока никто не поставил тебе лайк ❤️");
     }
 
-    for (const m of data) {
-      const otherId =
-        m.user1 === ctx.from.id ? m.user2 : m.user1;
+    await ctx.reply(`❤️ Тебе поставили лайк: ${likes.length}`);
 
-      const p = await getProfile(otherId);
+    for (const like of likes) {
+      const p = await getProfile(like.from_id);
 
-      if (p) {
-        await ctx.reply(
-          `💖 Взаимная симпатия!\n` +
-          `${p.name}\n` +
-          `Telegram: @${p.username}\n` +
-          `https://t.me/${p.username}`
-        );
-      }
+      if (!p) continue;
+
+      await ctx.replyWithPhoto(p.photo_file_id, {
+        caption:
+          `❤️ Этот человек поставил тебе лайк!\n\n` +
+          `👤 ${p.name}, ${p.age}\n` +
+          `📍 ${p.city}\n` +
+          `🏳️‍🌈 ${p.orientation}\n` +
+          `💞 Ищет: ${p.looking_for}\n\n` +
+          `${p.bio || "Без описания"}`
+      });
     }
   } catch (e) {
     console.error(e);
-    ctx.reply("Не удалось загрузить совпадения.");
+    ctx.reply("Не удалось загрузить лайки.");
   }
 });
 
