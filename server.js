@@ -242,7 +242,6 @@ bot.start(async ctx => {
       "🏳️‍🌈 Добро пожаловать в LGBT UA!\n\n" +
       "Знакомства, общение и новые отношения.\n\n" +
       "Регистрация доступна только с 18 лет.",
-      "Наш чат LGBT UA https://t.me/+hDPCARb1sZkyMTQ6."
       getMenu(!!p)
     );
   } catch (e) {
