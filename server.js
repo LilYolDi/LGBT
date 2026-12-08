@@ -138,7 +138,7 @@ bot.hears("👤 Моя анкета", async ctx => {
     }
 
     ctx.session = { step: "username" };
-    ctx.reply("Введи свой Telegram username без @:");
+    ctx.reply("Введи свой Telegram username с @:");
   } catch (e) {
     console.error(e);
     ctx.reply("Ошибка базы данных.");
